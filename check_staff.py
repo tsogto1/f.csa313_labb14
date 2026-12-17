@@ -32,43 +32,154 @@ def check_uniqueness(rows):
     """Жишээ болгож U1-ийг бичиж өгсөн. U2-ийг (staff_id зөрчил) ТА нэм."""
     found = []
     seen = set()
+    owner = {}  # staff_id -> (анх гарсан мөр, овог, нэр)
     for n, r in rows:
         key = tuple(r.values())
+        sid = r["staff_id"]
+        person = (r["lastname"], r["firstname"])
         if key in seen:
             found.append((n, "U1 яг ижил мөр"))
+        elif sid in owner and owner[sid][1:] != person:
+            # U2: нэг staff_id өөр овог/нэртэй хүнд олгогдсон -> доод мөр нь зөрчил
+            found.append((n, f"U2 {sid} өөр хүнд давхар (анх мөр {owner[sid][0]})"))
         seen.add(key)
-    # TODO U2: нэг staff_id өөр овог/нэртэй хүнд олгогдсон бол доод мөр нь зөрчил
+        owner.setdefault(sid, (n,) + person)
     return found
 
 
 # ------------------------------------------------------------------ Completeness
+REQUIRED = ["staff_id", "lastname", "firstname", "unit_id", "unit_name", "job_title",
+            "education", "email", "hire_date", "updated_at"]
+OPTIONAL = ["ext_phone", "room"]
+
+
+def is_placeholder(raw):
+    """C1/C2: хоосон, зөвхөн зай, '-', '0', 'мэдээлэл байхгүй' (латин v -> ү)."""
+    v = raw.strip().lower().replace("v", "ү")
+    return v in ("", "-", "0", "мэдээлэл байхгүй")
+
+
+def skip(r, col):
+    """V0/S0/A0/T0: Completeness-д орсон эсвэл сонголттой талбарын жинхэнэ хоосон утга."""
+    return (col in OPTIONAL and r[col] == "") or is_placeholder(r[col])
+
+
 def check_completeness(rows):
-    # TODO: заавал талбар хоосон; орлуулагч утгууд ('0', '-', 'мэдээлэл байхгүй' ...)
-    return []
+    found = []
+    for n, r in rows:
+        for col in REQUIRED:
+            if r[col].strip() == "":
+                found.append((n, f"C1 {col} хоосон"))
+            elif is_placeholder(r[col]):
+                found.append((n, f"C2 {col} орлуулагч утга {r[col]!r}"))
+        for col in OPTIONAL:
+            if r[col] != "" and is_placeholder(r[col]):
+                found.append((n, f"C2 {col} орлуулагч утга {r[col]!r}"))
+    return found
 
 
 # ------------------------------------------------------------------ Validity
+RE_ID = re.compile(r"^S\d{5}$")
+RE_EMAIL = re.compile(r"^[^@\s,;]+@[^@\s,;.]+(\.[^@\s,;.]+)+$")
+RE_PHONE = re.compile(r"^\d{4}$")
+RE_ROOM = re.compile(r"^\d{3}[а-яёөү]?$")
+RE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_date(v):
+    """Зөв бол date, буруу бол None."""
+    if not RE_DATE.match(v):
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        return None
+
+
 def check_validity(rows):
-    # TODO: email формат, нэг нүдэнд олон email, огноо, утас/өрөөний формат
-    return []
+    found = []
+    for n, r in rows:
+        if not skip(r, "staff_id") and not RE_ID.match(r["staff_id"].strip()):
+            found.append((n, "V1 staff_id формат"))
+        for col in ("lastname", "firstname"):
+            # V2: кирилл, "-", латин (S1), зай (S2)-аас бусад тэмдэгт -> тоо, цэг г.м.
+            if not skip(r, col) and re.search(r"[^А-Яа-яЁёӨөҮүA-Za-z\s-]", r[col]):
+                found.append((n, f"V2 {col} зөвшөөрөгдөөгүй тэмдэгт {r[col]!r}"))
+        if not skip(r, "email"):
+            v = r["email"].strip()
+            parts = [x for x in re.split(r"[,;\s]+", v) if x]
+            if len(parts) > 1 and sum("@" in x for x in parts) > 1:
+                found.append((n, "V3 нэг нүдэнд олон email"))
+            elif not RE_EMAIL.match(v):
+                found.append((n, "V3 email формат"))
+        if not skip(r, "ext_phone") and not RE_PHONE.match(r["ext_phone"].strip()):
+            found.append((n, "V4 ext_phone 4 орон биш"))
+        if not skip(r, "room") and not RE_ROOM.match(r["room"].strip()):
+            found.append((n, "V5 room формат"))
+        if not skip(r, "hire_date"):
+            d = parse_date(r["hire_date"].strip())
+            if d is None:
+                found.append((n, "V6 hire_date формат/календарь"))
+            elif d > AS_OF:
+                found.append((n, "V6 hire_date as-of-оос хойш"))
+        if not skip(r, "updated_at") and parse_date(r["updated_at"].strip()) is None:
+            found.append((n, "V7 updated_at формат/календарь"))
+    return found
 
 
 # ------------------------------------------------------------------ Consistency
+EDUCATION = {"Бакалавр", "Магистр", "Доктор"}
+JOB_TITLES = {"Профессор", "Дэд профессор", "Ахлах багш", "Багш", "Туслах багш", "Мэргэжилтэн",
+              "Ахлах мэргэжилтэн", "Нягтлан бодогч", "Номын санч", "Инженер", "Менежер"}
+
+
 def check_consistency(rows):
-    # TODO: нэрэнд латин үсэг, илүү зай, хяналттай жагсаалтаас гадуур утга
-    return []
+    found = []
+    for n, r in rows:
+        for col in ("lastname", "firstname"):
+            if not skip(r, col) and re.search(r"[A-Za-z]", r[col]):
+                found.append((n, f"S1 {col} латин үсэг {r[col]!r}"))
+        for col in r:
+            if skip(r, col):
+                continue
+            v = r[col]
+            inner = " " in v.strip() if col in ("lastname", "firstname") else "  " in v
+            if v != v.strip() or inner:
+                found.append((n, f"S2 {col} илүү зай {v!r}"))
+        if not skip(r, "education") and r["education"] not in EDUCATION:
+            found.append((n, f"S3 education {r['education']!r}"))
+        if not skip(r, "job_title") and r["job_title"] not in JOB_TITLES:
+            found.append((n, f"S4 job_title {r['job_title']!r}"))
+    return found
 
 
 # ------------------------------------------------------------------ Accuracy
 def check_accuracy(rows, units):
-    # TODO: units.csv лавлахтай тулгах. units = {"U01": "Компьютерийн ухааны тэнхим", ...}
-    return []
+    found = []
+    for n, r in rows:
+        if skip(r, "unit_id"):
+            continue
+        uid = r["unit_id"].strip()
+        if uid not in units:
+            found.append((n, f"A1 {uid} лавлахад байхгүй"))
+        elif not skip(r, "unit_name") and r["unit_name"].strip() != units[uid]:
+            found.append((n, f"A2 {uid} нэр зөрүүтэй {r['unit_name']!r}"))
+    return found
 
 
 # ------------------------------------------------------------------ Timeliness
+STALE_BEFORE = date(2024, 9, 1)
+
+
 def check_timeliness(rows):
-    # TODO: updated_at хуучирсан эсэх
-    return []
+    found = []
+    for n, r in rows:
+        if skip(r, "updated_at"):
+            continue
+        d = parse_date(r["updated_at"].strip())
+        if d is not None and d < STALE_BEFORE:
+            found.append((n, f"T1 хуучирсан {d}"))
+    return found
 
 
 # ------------------------------------------------------------------ De-identification
