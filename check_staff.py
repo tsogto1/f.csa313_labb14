@@ -185,8 +185,9 @@ def check_timeliness(rows):
 # ------------------------------------------------------------------ De-identification
 def k_anonymity(rows, qi=("unit_id", "job_title", "education")):
     """Хагас таниулагч (qi) хослол нь ГАНЦХАН мөрт таарч буй (k=1) мөрийн дугаарууд."""
-    # TODO (Ажил 5в)
-    return []
+    combo = {n: tuple(r[c] for c in qi) for n, r in rows}   # 1. мөр бүрийн хослол
+    counts = Counter(combo.values())                        # 2. хослол бүрийн давтамж
+    return [n for n, key in combo.items() if counts[key] == 1]   # 3-4. k=1 мөрүүд
 
 
 # ======================================================== өөрчлөх шаардлагагүй
